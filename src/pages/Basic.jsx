@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import VirtualKeyboard from '../components/VirtualKeyboard';
 import * as tmImage from '@teachablemachine/image';
-import { db } from '../firebase';
+import { db, auth } from '../firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 
 const URL = "https://teachablemachine.withgoogle.com/models/deY3enCEV/";
@@ -11,11 +12,20 @@ function Basic() {
   const [step, setStep] = useState('intro'); // 'intro', 'input', 'ready_for_webcam', 'passed'
   const [isModelLoading, setIsModelLoading] = useState(false);
   const [predictionResult, setPredictionResult] = useState('');
-  
+  const [currentUserId, setCurrentUserId] = useState(null);
+
   const webcamRef = useRef(null);
   const containerRef = useRef(null);
   const consecutivePasses = useRef(0);
   const loopRef = useRef(null);
+
+  // Listen to auth state to always have correct userId
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUserId(user ? user.uid : null);
+    });
+    return () => unsubscribe();
+  }, []);
 
   const handleKeyPress = (key) => {
     if (key === 'Backspace') {
@@ -41,17 +51,26 @@ function Basic() {
         model = await tmImage.load(modelURL, metadataURL);
         maxPredictions = model.getTotalClasses();
 
-        const flip = true; 
-        webcam = new tmImage.Webcam(400, 400, flip); 
-        await webcam.setup(); 
+        const flip = true;
+        webcam = new tmImage.Webcam(400, 400, flip);
+        await webcam.setup();
         await webcam.play();
-        window.requestAnimationFrame(loop);
+
+        // Set ref SEBELUM mulai loop agar loop pertama tidak gagal
+        webcamRef.current = webcam;
 
         if (containerRef.current) {
           containerRef.current.innerHTML = '';
-          containerRef.current.appendChild(webcam.canvas);
+          const canvas = webcam.canvas;
+          // Set style langsung agar canvas tampil memenuhi container
+          canvas.style.width = '100%';
+          canvas.style.height = '100%';
+          canvas.style.objectFit = 'cover';
+          canvas.style.display = 'block';
+          containerRef.current.appendChild(canvas);
         }
-        webcamRef.current = webcam;
+
+        window.requestAnimationFrame(loop);
       } catch (error) {
         console.error("Error loading Teachable Machine model:", error);
       } finally {
@@ -61,7 +80,7 @@ function Basic() {
 
     const loop = async () => {
       if (webcamRef.current && step === 'ready_for_webcam') {
-        webcamRef.current.update(); 
+        webcamRef.current.update();
         await predict();
         loopRef.current = window.requestAnimationFrame(loop);
       }
@@ -70,7 +89,7 @@ function Basic() {
     const predict = async () => {
       if (!model || !webcamRef.current) return;
       const prediction = await model.predict(webcamRef.current.canvas);
-      
+
       let topClass = "";
       let highestProb = 0;
       for (let i = 0; i < maxPredictions; i++) {
@@ -85,7 +104,7 @@ function Basic() {
       if (topClass === "Memakai Jas Laboratorium" && highestProb > 0.99) {
         consecutivePasses.current += 1;
         if (consecutivePasses.current > 10) { // ~0.3s of consecutive passed frames
-           handlePass();
+          handlePass();
         }
       } else {
         consecutivePasses.current = 0;
@@ -112,27 +131,32 @@ function Basic() {
       webcamRef.current = null;
     }
     setStep('passed');
-    
+
+    const userId = currentUserId || 'anonymous';
+
     addDoc(collection(db, "logs"), {
       name: name,
       tier: 'basic',
       status: "Access Granted",
       timestamp: serverTimestamp(),
+      userId: userId,
     }).catch(e => {
       console.error("Firebase Error (Rules probably not set). Saving locally instead: ", e);
-      const localLogs = JSON.parse(localStorage.getItem('satmata_logs') || '[]');
+      const localKey = `satmata_logs_${userId}`;
+      const localLogs = JSON.parse(localStorage.getItem(localKey) || '[]');
       localLogs.push({
         id: Date.now().toString(),
         name: name,
         tier: 'basic',
         status: "Access Granted",
-        timestamp: new Date().toISOString() // store ISO string for local
+        timestamp: new Date().toISOString(),
+        userId: userId,
       });
-      localStorage.setItem('satmata_logs', JSON.stringify(localLogs));
+      localStorage.setItem(localKey, JSON.stringify(localLogs));
     });
 
     setTimeout(() => {
-      setStep('intro');
+      setStep('input');
       setName('');
       consecutivePasses.current = 0;
       setPredictionResult('');
@@ -149,7 +173,7 @@ function Basic() {
           {/* Subscription Card Horizontal */}
           <div className="w-full flex flex-col md:flex-row bg-[#111] border border-white/5 shadow-2xl rounded-[2rem] overflow-hidden relative mb-5">
             <div className="absolute -top-32 -left-24 w-96 h-96 bg-blue-500/20 blur-[100px] rounded-full pointer-events-none"></div>
-            
+
             {/* Left side: Image */}
             <div className="w-full md:w-3/12 relative border-b md:border-b-0 md:border-r border-white/5 shrink-0 min-h-[200px] md:min-h-[auto] overflow-hidden">
               <img src="/basic.jpg" alt="Academic Standard" className="absolute inset-0 w-full h-full object-cover opacity-60 hover:opacity-80 transition-opacity duration-500" />
@@ -164,10 +188,10 @@ function Basic() {
                 </div>
                 <span className="text-[9px] font-bold px-2.5 py-1 rounded-full bg-blue-500/20 text-blue-500 uppercase tracking-wider">Free Access</span>
               </div>
-              
+
               <h2 className="text-2xl font-bold text-white mb-2">Academic Standard</h2>
               <div className="text-sm text-neutral-400 mb-4 leading-relaxed">The essential security solution for academic environments and standard laboratories. Optimized for educational institutions requiring foundational K3 (Health and Safety) compliance.</div>
-              
+
               <div className="flex items-baseline gap-1 mt-auto">
                 <span className="text-4xl font-black text-white">Rp 0</span>
                 <span className="text-neutral-500 text-xs">/ Lifetime</span>
@@ -197,11 +221,11 @@ function Basic() {
 
           {/* Action Buttons */}
           <div className="w-full max-w-xl flex flex-col gap-4">
-            <button 
+            <button
               onClick={() => setStep('input')}
               className="w-full px-8 py-4 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl transition-all shadow-lg shadow-blue-500/20 flex justify-center items-center gap-2 active:scale-95"
             >
-               Access Now
+              Access Now
             </button>
           </div>
         </div>
@@ -216,7 +240,7 @@ function Basic() {
             <h1 className="text-4xl md:text-6xl font-black tracking-tighter text-white">Basic Tier</h1>
             <p className="text-neutral-400 mt-2">Enter your name to initiate APD scan.</p>
           </div>
-          
+
           <div className="w-full max-w-4xl bg-[#0a0a0a]/50 p-6 rounded-3xl border border-white/5 mb-12 text-center shadow-2xl">
             <span className={`text-4xl md:text-7xl font-sans font-black tracking-widest ${name ? 'text-white' : 'text-neutral-700'}`}>
               {name || 'TYPE YOUR NAME'}
@@ -232,12 +256,12 @@ function Basic() {
 
       {step === 'ready_for_webcam' && (
         <div className="text-center relative z-10 max-w-2xl w-full bg-[#111] p-8 md:p-12 rounded-3xl border border-white/10 flex flex-col items-center">
-          
+
           {/* Back Button */}
-          <button 
-            onClick={() => { 
-              setStep('input'); 
-              setName(''); 
+          <button
+            onClick={() => {
+              setStep('input');
+              setName('');
             }}
             className="absolute top-6 left-6 w-10 h-10 bg-white/5 hover:bg-white/10 rounded-full flex items-center justify-center transition-colors text-neutral-400 hover:text-white"
             title="Go Back"
@@ -248,7 +272,7 @@ function Basic() {
           </button>
 
           <h2 className="text-3xl md:text-4xl font-bold mb-6 text-blue-400">Hello, {name}!</h2>
-          
+
           <div className="w-full max-w-md aspect-square bg-black rounded-2xl mb-4 flex items-center justify-center border border-neutral-800 overflow-hidden relative shadow-xl">
             {isModelLoading && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
@@ -256,7 +280,7 @@ function Basic() {
                 <p className="text-blue-400 text-sm font-mono animate-pulse">Loading AI Model...</p>
               </div>
             )}
-            <div ref={containerRef} className="w-full h-full flex items-center justify-center [&>canvas]:w-full [&>canvas]:h-full [&>canvas]:object-cover" />
+            <div ref={containerRef} style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }} />
           </div>
 
           <div className="h-8 mb-8 text-neutral-400 font-mono text-sm">
@@ -275,7 +299,7 @@ function Basic() {
           </div>
           <h2 className="text-4xl font-bold mb-2 text-white">PASS</h2>
           <p className="text-emerald-400 font-medium">Lab coat detected. Access granted.</p>
-          <div className="mt-8 text-neutral-500 text-sm">Returning to home...</div>
+          <div className="mt-8 text-neutral-500 text-sm">Preparing for next entry...</div>
         </div>
       )}
     </div>

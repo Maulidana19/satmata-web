@@ -4,7 +4,7 @@ import { auth } from '../firebase';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { collection, query, orderBy, getDocs, limit, doc, getDoc } from 'firebase/firestore';
+import { collection, query, getDocs, limit, doc, getDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 
 function Profile() {
@@ -74,87 +74,99 @@ function Profile() {
     return () => unsubscribe();
   }, [navigate]);
 
-  useEffect(() => {
-    const fetchLogs = async () => {
+  const fetchLogs = async (currentUser) => {
+    if (!currentUser) return;
+
+    try {
+      let rawLogs = [];
+      
       try {
-        let rawLogs = [];
-        
-        try {
-          const q = query(collection(db, "logs"), orderBy("timestamp", "desc"), limit(100));
-          const querySnapshot = await getDocs(q);
-          querySnapshot.forEach((doc) => {
-            const data = doc.data();
-            // Convert Firestore timestamp to ISO string for unified processing
-            if (data.timestamp && typeof data.timestamp.toDate === 'function') {
-               data.timestamp = data.timestamp.toDate().toISOString();
-            }
-            data.id = doc.id;
-            rawLogs.push(data);
-          });
-        } catch (firebaseErr) {
-          console.error("Firebase read failed (Likely Rules error). Using local storage.");
-        }
-
-        // Merge with local storage fallback
-        const localLogs = JSON.parse(localStorage.getItem('satmata_logs') || '[]');
-        rawLogs = [...rawLogs, ...localLogs];
-
-        // Sort descending by timestamp
-        rawLogs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-        const fetchedLogs = [];
-        
-        rawLogs.forEach((data) => {
-          if (data.timestamp) {
-            const dateObj = new Date(data.timestamp);
-            fetchedLogs.push({
-              id: data.id || Math.random().toString(),
-              name: data.name || "Unknown",
-              date: dateObj.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-              time: dateObj.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-              status: data.status,
-              isAlert: data.status === "Access Denied",
-              tier: data.tier || 'basic'
-            });
+        // Query tanpa orderBy agar tidak butuh composite index di Firebase
+        const q = query(
+          collection(db, "logs"),
+          where("userId", "==", currentUser.uid),
+          limit(100)
+        );
+        const querySnapshot = await getDocs(q);
+        querySnapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          // Convert Firestore timestamp to ISO string for unified processing
+          if (data.timestamp && typeof data.timestamp.toDate === 'function') {
+             data.timestamp = data.timestamp.toDate().toISOString();
           }
+          data.id = docSnap.id;
+          rawLogs.push(data);
         });
-        
-        setAllLogs(fetchedLogs);
-        setRecentLogs(fetchedLogs.slice(0, 10)); // keep top 10 for recent logs
-
-        const aggregated = { basic: {}, plus: {}, ultra: {} };
-        
-        rawLogs.forEach(log => {
-          if (log.timestamp) {
-            const dateStr = new Date(log.timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-            const t = log.tier || 'basic';
-            if (aggregated[t]) {
-               if (!aggregated[t][dateStr]) aggregated[t][dateStr] = 0;
-               aggregated[t][dateStr]++;
-            }
-          }
-        });
-
-        const formattedChartData = { basic: [], plus: [], ultra: [] };
-        ['basic', 'plus', 'ultra'].forEach(t => {
-          Object.keys(aggregated[t]).forEach(date => {
-            formattedChartData[t].push({ date, entries: aggregated[t][date] });
-          });
-          formattedChartData[t].reverse(); // reverse to show chronological since we fetched desc
-        });
-        
-        if (formattedChartData.basic.length === 0) formattedChartData.basic = [{ date: 'Today', entries: 0 }];
-        if (formattedChartData.plus.length === 0) formattedChartData.plus = [{ date: 'Today', entries: 0 }];
-        if (formattedChartData.ultra.length === 0) formattedChartData.ultra = [{ date: 'Today', entries: 0 }];
-        
-        setChartData(formattedChartData);
-      } catch (error) {
-        console.error("Critical error processing logs: ", error);
+      } catch (firebaseErr) {
+        console.error("Firebase read failed (Likely Rules error). Using local storage.", firebaseErr);
       }
-    };
-    
+
+      // Merge with local storage fallback (per-user key)
+      const localKey = `satmata_logs_${currentUser.uid}`;
+      const localLogs = JSON.parse(localStorage.getItem(localKey) || '[]');
+      
+      // Deduplicate: skip local logs whose ID already exists in firebase logs
+      const firebaseIds = new Set(rawLogs.map(l => l.id));
+      const uniqueLocalLogs = localLogs.filter(l => !firebaseIds.has(l.id));
+      rawLogs = [...rawLogs, ...uniqueLocalLogs];
+
+      // Sort descending by timestamp (client-side)
+      rawLogs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+      const fetchedLogs = [];
+      
+      rawLogs.forEach((data) => {
+        if (data.timestamp) {
+          const dateObj = new Date(data.timestamp);
+          fetchedLogs.push({
+            id: data.id || Math.random().toString(),
+            name: data.name || "Unknown",
+            date: dateObj.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+            time: dateObj.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+            status: data.status,
+            isAlert: data.status === "Access Denied",
+            tier: data.tier || 'basic'
+          });
+        }
+      });
+      
+      setAllLogs(fetchedLogs);
+      setRecentLogs(fetchedLogs.slice(0, 10));
+
+      const aggregated = { basic: {}, plus: {}, ultra: {} };
+      
+      rawLogs.forEach(log => {
+        if (log.timestamp) {
+          const dateStr = new Date(log.timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+          const t = log.tier || 'basic';
+          if (aggregated[t]) {
+             if (!aggregated[t][dateStr]) aggregated[t][dateStr] = 0;
+             aggregated[t][dateStr]++;
+          }
+        }
+      });
+
+      const formattedChartData = { basic: [], plus: [], ultra: [] };
+      ['basic', 'plus', 'ultra'].forEach(t => {
+        Object.keys(aggregated[t]).forEach(date => {
+          formattedChartData[t].push({ date, entries: aggregated[t][date] });
+        });
+        formattedChartData[t].reverse();
+      });
+      
+      if (formattedChartData.basic.length === 0) formattedChartData.basic = [{ date: 'Today', entries: 0 }];
+      if (formattedChartData.plus.length === 0) formattedChartData.plus = [{ date: 'Today', entries: 0 }];
+      if (formattedChartData.ultra.length === 0) formattedChartData.ultra = [{ date: 'Today', entries: 0 }];
+      
+      setChartData(formattedChartData);
+    } catch (error) {
+      console.error("Critical error processing logs: ", error);
+    }
+  };
+
+  useEffect(() => {
     if (user) {
-      fetchLogs();
+      fetchLogs(user);
     }
   }, [user]);
 
@@ -405,13 +417,24 @@ function Profile() {
                   <h3 className="text-xl font-extrabold tracking-tight mb-1 whitespace-nowrap">Recent Entries</h3>
                   <p className="text-xs text-neutral-400">Latest recorded access logs.</p>
                 </div>
-                <span className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-2.5 py-1 rounded-full text-[10px] font-semibold flex items-center gap-1.5 shrink-0">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => fetchLogs(user)}
+                    title="Refresh logs"
+                    className="w-8 h-8 flex items-center justify-center rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition-colors"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                  </button>
+                  <span className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-2.5 py-1 rounded-full text-[10px] font-semibold flex items-center gap-1.5">
+                    <span className="relative flex h-1.5 w-1.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
+                    </span>
+                    Active
                   </span>
-                  Active
-                </span>
+                </div>
               </div>
 
               <div className="space-y-2.5 flex-1 overflow-y-auto pr-1 custom-scrollbar">

@@ -15,6 +15,7 @@ function Plus() {
   const [isModelLoading, setIsModelLoading] = useState(false);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
+  const [predictionResult, setPredictionResult] = useState('');
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -23,7 +24,7 @@ function Plus() {
         try {
           const userDocRef = doc(db, 'users', user.uid);
           const userDocSnap = await getDoc(userDocRef);
-          
+
           let hasActiveSubscription = false;
 
           if (userDocSnap.exists()) {
@@ -37,10 +38,10 @@ function Plus() {
           }
 
           if (!hasActiveSubscription) {
-             const localSub = JSON.parse(localStorage.getItem(`satmata_sub_${user.uid}`) || 'null');
-             if (localSub && localSub.tier === 'plus' && new Date(localSub.subscriptionEnd) > new Date()) {
-               hasActiveSubscription = true;
-             }
+            const localSub = JSON.parse(localStorage.getItem(`satmata_sub_${user.uid}`) || 'null');
+            if (localSub && localSub.tier === 'plus' && new Date(localSub.subscriptionEnd) > new Date()) {
+              hasActiveSubscription = true;
+            }
           }
 
           if (hasActiveSubscription) {
@@ -60,29 +61,31 @@ function Plus() {
     setIsProcessingPayment(true);
     const user = auth.currentUser;
     try {
+      // Mengarahkan ke server Railway (production)
       const response = await fetch('https://satmata-server-production.up.railway.app/api/payment', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
+        // Pastikan body tetap dikirim di bawah headers ini
         body: JSON.stringify({
-          userId: user?.uid,
-          email: user?.email,
+          userId: user.uid, // pastikan variabel ini tersedia di context kamu
+          email: user.email,
           tier: 'plus',
           price: 1500000
         }),
       });
 
       const data = await response.json();
-      
+
       if (data.snap_token) {
         window.snap.pay(data.snap_token, {
           onSuccess: async function (result) {
             console.log('Payment Success:', result);
-            
+
             const endDate = new Date();
             endDate.setDate(endDate.getDate() + 30);
-            
+
             const activeUser = auth.currentUser;
             if (activeUser) {
               try {
@@ -123,7 +126,7 @@ function Plus() {
       setIsProcessingPayment(false);
     }
   };
-  
+
   const webcamRef = useRef(null);
   const containerRef = useRef(null);
   const consecutivePasses = useRef(0);
@@ -163,9 +166,9 @@ function Plus() {
         model = await tmImage.load(modelURL, metadataURL);
         maxPredictions = model.getTotalClasses();
 
-        const flip = true; 
-        webcam = new tmImage.Webcam(400, 400, flip); 
-        await webcam.setup(); 
+        const flip = true;
+        webcam = new tmImage.Webcam(400, 400, flip);
+        await webcam.setup();
         await webcam.play();
         window.requestAnimationFrame(loop);
 
@@ -183,7 +186,7 @@ function Plus() {
 
     const loop = async () => {
       if (webcamRef.current && step === 'ready_for_webcam') {
-        webcamRef.current.update(); 
+        webcamRef.current.update();
         await predict();
         loopRef.current = window.requestAnimationFrame(loop);
       }
@@ -192,7 +195,7 @@ function Plus() {
     const predict = async () => {
       if (!model || !webcamRef.current) return;
       const prediction = await model.predict(webcamRef.current.canvas);
-      
+
       let topClass = "";
       let highestProb = 0;
       for (let i = 0; i < maxPredictions; i++) {
@@ -207,7 +210,7 @@ function Plus() {
       if (topClass === "Memakai jas lab, masker, dan latex" && highestProb > 0.99) {
         consecutivePasses.current += 1;
         if (consecutivePasses.current > 10) { // ~0.3s of consecutive passed frames
-           handlePass();
+          handlePass();
         }
       } else {
         consecutivePasses.current = 0;
@@ -234,23 +237,28 @@ function Plus() {
       webcamRef.current = null;
     }
     setStep('passed');
-    
+
+    const userId = currentUser ? currentUser.uid : 'anonymous';
+
     addDoc(collection(db, "logs"), {
       name: name,
       tier: 'plus',
       status: "Access Granted",
       timestamp: serverTimestamp(),
+      userId: userId,
     }).catch(e => {
       console.error("Firebase Error (Rules probably not set). Saving locally instead: ", e);
-      const localLogs = JSON.parse(localStorage.getItem('satmata_logs') || '[]');
+      const localKey = `satmata_logs_${userId}`;
+      const localLogs = JSON.parse(localStorage.getItem(localKey) || '[]');
       localLogs.push({
         id: Date.now().toString(),
         name: name,
         tier: 'plus',
         status: "Access Granted",
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        userId: userId,
       });
-      localStorage.setItem('satmata_logs', JSON.stringify(localLogs));
+      localStorage.setItem(localKey, JSON.stringify(localLogs));
     });
 
     setTimeout(() => {
@@ -271,7 +279,7 @@ function Plus() {
           {/* Subscription Card Horizontal */}
           <div className="w-full flex flex-col md:flex-row bg-[#111] border border-white/5 shadow-2xl rounded-[2rem] overflow-hidden relative mb-5">
             <div className="absolute -top-32 -left-24 w-96 h-96 bg-orange-500/20 blur-[100px] rounded-full pointer-events-none"></div>
-            
+
             {/* Left side: Image */}
             <div className="w-full md:w-3/12 relative border-b md:border-b-0 md:border-r border-white/5 shrink-0 min-h-[200px] md:min-h-[auto] overflow-hidden">
               <img src="/plus.jpg" alt="Advanced Research" className="absolute inset-0 w-full h-full object-cover opacity-60 hover:opacity-80 transition-opacity duration-500" />
@@ -286,10 +294,10 @@ function Plus() {
                 </div>
                 <span className="text-[9px] font-bold px-2.5 py-1 rounded-full bg-orange-500/20 text-orange-500 uppercase tracking-wider">Most Popular</span>
               </div>
-              
+
               <h2 className="text-2xl font-bold text-white mb-2">Advanced Research</h2>
               <div className="text-sm text-neutral-400 mb-4 leading-relaxed">Designed for university laboratories and research centers handling complex chemical synthesis, organic solvents, and concentrated acids. This tier ensures higher safety compliance where the risk of chemical splashes is more frequent.</div>
-              
+
               <div className="flex items-baseline gap-1 mt-auto">
                 <span className="text-4xl font-black text-white">Rp 1.500.000</span>
                 <span className="text-neutral-500 text-xs">/mo</span>
@@ -301,10 +309,10 @@ function Plus() {
               <h3 className="text-xs font-semibold text-white mb-3 uppercase tracking-wider">Core Features</h3>
               <ul className="grid grid-cols-1 sm:grid-cols-2 gap-y-2 gap-x-5">
                 {[
-                  'Smart Lab Coat & Medical Mask Detection: Ensures foundational protection is always worn.', 
-                  'Glove Monitoring (Latex/Nitrile): Critical for handling hazardous solvents and acids safely.', 
-                  'Automatic Digital Safety Logs: Every entry and compliance check is recorded instantly to your dashboard.', 
-                  'Advanced Synthesis Risk Mitigation: Tailored for environments with moderate-to-high chemical exposure risks.', 
+                  'Smart Lab Coat & Medical Mask Detection: Ensures foundational protection is always worn.',
+                  'Glove Monitoring (Latex/Nitrile): Critical for handling hazardous solvents and acids safely.',
+                  'Automatic Digital Safety Logs: Every entry and compliance check is recorded instantly to your dashboard.',
+                  'Advanced Synthesis Risk Mitigation: Tailored for environments with moderate-to-high chemical exposure risks.',
                   'Golden Code Integration: Unlock full access using your institution’s exclusive research code.'
                 ].map((feature, i) => (
                   <li key={i} className="flex items-start gap-3 text-xs text-neutral-300">
@@ -320,11 +328,11 @@ function Plus() {
           <div className="w-full max-w-xl flex flex-col gap-4">
             <form onSubmit={handleVerifyCode} className="w-full flex flex-col sm:flex-row gap-3">
               <div className="w-full relative">
-                <input 
-                  type="password" 
+                <input
+                  type="password"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  placeholder="Golden Code" 
+                  placeholder="Golden Code"
                   className={`w-full bg-[#1a1a1a] border ${codeError ? 'border-red-500' : 'border-neutral-800 focus:border-orange-500'} rounded-xl px-5 py-4 text-white outline-none transition-all focus:ring-2 focus:ring-orange-500/20`}
                 />
                 {codeError && <p className="text-red-500 text-xs mt-1 absolute -bottom-5 left-2 font-medium">Invalid code.</p>}
@@ -333,13 +341,13 @@ function Plus() {
                 Verify Access
               </button>
             </form>
-            
-            <button 
+
+            <button
               onClick={handleSubscribe}
               disabled={isProcessingPayment}
               className="w-full px-8 py-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition-all shadow-lg shadow-emerald-500/20 disabled:opacity-50 flex justify-center items-center gap-2"
             >
-               {isProcessingPayment ? 'Processing...' : 'Subscribe Now'}
+              {isProcessingPayment ? 'Processing...' : 'Subscribe Now'}
             </button>
           </div>
         </div>
@@ -354,7 +362,7 @@ function Plus() {
             <h1 className="text-4xl md:text-6xl font-black tracking-tighter text-white">Plus Tier</h1>
             <div className="text-neutral-400 mt-2 text-sm">Enter your name to initiate APD scan.</div>
           </div>
-          
+
           <div className="w-full max-w-4xl bg-[#0a0a0a]/50 p-6 rounded-3xl border border-white/5 mb-12 text-center shadow-2xl">
             <span className={`text-4xl md:text-7xl font-sans font-black tracking-widest ${name ? 'text-white' : 'text-neutral-700'}`}>
               {name || 'TYPE YOUR NAME'}
@@ -370,12 +378,12 @@ function Plus() {
 
       {step === 'ready_for_webcam' && (
         <div className="text-center relative z-10 max-w-2xl w-full bg-[#111] p-8 md:p-12 rounded-3xl border border-white/10 flex flex-col items-center">
-          
+
           {/* Back Button */}
-          <button 
-            onClick={() => { 
-              setStep('input'); 
-              setName(''); 
+          <button
+            onClick={() => {
+              setStep('input');
+              setName('');
             }}
             className="absolute top-6 left-6 w-10 h-10 bg-white/5 hover:bg-white/10 rounded-full flex items-center justify-center transition-colors text-neutral-400 hover:text-white"
             title="Go Back"
@@ -386,7 +394,7 @@ function Plus() {
           </button>
 
           <h2 className="text-3xl md:text-4xl font-bold mb-6 text-orange-400">Hello, {name}!</h2>
-          
+
           <div className="w-full max-w-md aspect-square bg-black rounded-2xl mb-4 flex items-center justify-center border border-neutral-800 overflow-hidden relative shadow-xl">
             {isModelLoading && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-10">
